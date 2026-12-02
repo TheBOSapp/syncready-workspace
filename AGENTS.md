@@ -28,3 +28,8 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project rules
+- The BOS app itself is the single file `public/bos.html`, shown full-screen in an iframe by `src/routes/index.tsx`; replace that file to ship a new app version. Why: keeps the user's app untouched.
+- Data sync: every localStorage key (except `__bos*`, `sb-*`) syncs to `public.sync_items` per user, last write wins by `changed_at`; `updated_at` is server-set and drives pulls. Why: offline-first with no changes to the app file.
+- PWA uses vite-plugin-pwa with `registerType: "prompt"` (not autoUpdate) because the user wants an "install update" button; registration only in `src/lib/pwa.ts`.

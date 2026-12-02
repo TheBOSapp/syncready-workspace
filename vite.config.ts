@@ -8,11 +8,55 @@
 // hosting already compresses at the edge.
 // You can pass additional config via defineConfig({ vite: { ... }, etc... }) if needed.
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
+import { VitePWA } from "vite-plugin-pwa";
 
 export default defineConfig({
   tanstackStart: {
     // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
     // nitro/vite builds from this
     server: { entry: "server" },
+  },
+  vite: {
+    plugins: [
+      VitePWA({
+        registerType: "prompt",
+        injectRegister: null,
+        devOptions: { enabled: false },
+        outDir: "dist/client",
+        filename: "sw.js",
+        manifest: {
+          name: "The BOS — system operacyjny firmy",
+          short_name: "The BOS",
+          description: "Projekty, zadania, finanse, zespół i procesy firmy w jednym systemie.",
+          start_url: "/",
+          scope: "/",
+          display: "standalone",
+          background_color: "#111827",
+          theme_color: "#111827",
+          icons: [
+            { src: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+            { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
+            { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+          ],
+        },
+        workbox: {
+          navigateFallback: null,
+          globPatterns: ["**/*.{js,css,html,png,svg,ico,webmanifest}"],
+          maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
+          runtimeCaching: [
+            {
+              urlPattern: ({ request, url }) =>
+                request.mode === "navigate" && !url.pathname.startsWith("/~oauth"),
+              handler: "NetworkFirst",
+            },
+            {
+              urlPattern: ({ url }) => url.origin === "https://cdnjs.cloudflare.com",
+              handler: "StaleWhileRevalidate",
+              options: { cacheName: "bos-cdn" },
+            },
+          ],
+        },
+      }),
+    ],
   },
 });
