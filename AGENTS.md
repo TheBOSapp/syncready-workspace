@@ -33,3 +33,4 @@ use the editor.
 - The BOS app itself is the single file `public/bos.html`, shown full-screen in an iframe by `src/routes/index.tsx`; replace that file to ship a new app version. Why: keeps the user's app untouched.
 - Data sync: every localStorage key (except `__bos*`, `sb-*`) syncs to `public.sync_items` per user, last write wins by `changed_at`; `updated_at` is server-set and drives pulls. Why: offline-first with no changes to the app file.
 - PWA uses vite-plugin-pwa with `registerType: "prompt"` (not autoUpdate) because the user wants an "install update" button; registration only in `src/lib/pwa.ts`.
+- GitHub Pages: a separate static build (`vite.pages.config.ts`, entry `pages/`, output `dist-pages/`) deployed by `.github/workflows/pages.yml`; the shell UI lives in `src/components/BosShell.tsx`, shared with the Lovable route. Why: github.io can't run the TanStack Start server. Use `import.meta.env.BASE_URL` for app paths, never a leading `/`.
