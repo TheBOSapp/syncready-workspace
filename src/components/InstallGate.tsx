@@ -1,0 +1,118 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { setupPwa } from "@/lib/pwa";
+
+// Used by the GitHub Pages build only: in a normal browser tab it shows the install screen,
+// the app itself opens only when started from the installed icon.
+type InstallEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> };
+
+const APP_MODES = ["standalone", "fullscreen", "minimal-ui", "window-controls-overlay"];
+
+function isInstalledApp() {
+  return (
+    APP_MODES.some((m) => window.matchMedia(`(display-mode: ${m})`).matches) ||
+    (navigator as Navigator & { standalone?: boolean }).standalone === true
+  );
+}
+
+type Platform = "ios" | "android" | "desktop";
+
+function detectPlatform(): Platform {
+  const ua = navigator.userAgent;
+  // iPadOS reports itself as a Mac, but has a touch screen.
+  if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return "ios";
+  return /Android/.test(ua) ? "android" : "desktop";
+}
+
+const STEPS: Record<Platform, string[]> = {
+  ios: [
+    "Otwórz tę stronę w Safari.",
+    "Stuknij przycisk „Udostępnij” (kwadrat ze strzałką w górę).",
+    "Wybierz „Do ekranu początkowego”, potem „Dodaj”.",
+    "Uruchom The BOS z ikony na ekranie.",
+  ],
+  android: [
+    "Otwórz tę stronę w Chrome.",
+    "Otwórz menu ⋮ w prawym górnym rogu.",
+    "Wybierz „Zainstaluj aplikację” lub „Dodaj do ekranu głównego”.",
+    "Uruchom The BOS z ikony na ekranie.",
+  ],
+  desktop: [
+    "Otwórz tę stronę w Chrome lub Edge.",
+    "Kliknij ikonę instalacji w pasku adresu albo w menu wybierz „Zainstaluj”.",
+    "Na Macu w Safari: „Plik → Dodaj do Docka”.",
+    "Uruchom The BOS z ikony na pulpicie, w menu Start lub w Docku.",
+  ],
+};
+
+// The browser may fire this before React mounts, so it is captured as soon as the module loads.
+let savedPrompt: InstallEvent | null = null;
+const listeners = new Set<() => void>();
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    savedPrompt = e as InstallEvent;
+    listeners.forEach((l) => l());
+  });
+}
+
+export function InstallGate({ children }: { children: ReactNode }) {
+  const [inApp] = useState(isInstalledApp);
+  return inApp ? <>{children}</> : <InstallScreen />;
+}
+
+function InstallScreen() {
+  const [platform] = useState(detectPlatform);
+  const [prompt, setPrompt] = useState(savedPrompt);
+  const [help, setHelp] = useState(false);
+  const [done, setDone] = useState(false);
+
+  useEffect(() => {
+    const update = () => setPrompt(savedPrompt);
+    const onInstalled = () => setDone(true);
+    listeners.add(update);
+    window.addEventListener("appinstalled", onInstalled);
+    update();
+    // Registers the service worker; nothing is in use here, so new versions apply at once.
+    void setupPwa((apply) => apply());
+    return () => {
+      listeners.delete(update);
+      window.removeEventListener("appinstalled", onInstalled);
+    };
+  }, []);
+
+  async function install() {
+    if (!prompt) return setHelp(true);
+    await prompt.prompt();
+    const { outcome } = await prompt.userChoice;
+    savedPrompt = null; // a prompt can be used only once
+    setPrompt(null);
+    if (outcome === "accepted") setDone(true);
+  }
+
+  return (
+    <main className="fixed inset-0 overflow-y-auto bg-background text-foreground">
+      <div className="mx-auto flex min-h-full max-w-sm flex-col items-center justify-center gap-5 px-4 py-10 text-center">
+        <img src={`${import.meta.env.BASE_URL}icons/icon-192.png`} alt="" width={96} height={96} className="rounded-2xl shadow-lg" />
+        <h1 className="text-2xl font-bold">The BOS</h1>
+        {done ? (
+          <p role="status">Zainstalowano. Zamknij tę kartę i uruchom The BOS z ikony na swoim urządzeniu.</p>
+        ) : (
+          <>
+            <p className="text-muted-foreground">Aby korzystać z aplikacji, najpierw zainstaluj ją na tym urządzeniu.</p>
+            <button onClick={() => void install()} className="w-full rounded-lg bg-primary px-4 py-3 font-semibold text-primary-foreground">
+              Zainstaluj aplikację
+            </button>
+            {help && !prompt && (
+              <ol className="w-full list-decimal space-y-2 rounded-xl border bg-card py-4 pl-9 pr-4 text-left text-sm text-card-foreground">
+                {STEPS[platform].map((s) => (
+                  <li key={s}>{s}</li>
+                ))}
+              </ol>
+            )}
+            <p className="text-xs text-muted-foreground">Już zainstalowana? Uruchom ją z ikony The BOS.</p>
+          </>
+        )}
+      </div>
+    </main>
+  );
+}
