@@ -3,6 +3,7 @@ import type { User } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 import { isSyncedKey, markDirty, pendingCount, syncNow, type SyncStatus } from "@/lib/sync";
 import { setupPwa } from "@/lib/pwa";
+import { OneDriveGuide } from "@/components/OneDriveGuide";
 
 // Shared by the Lovable route (src/routes/index.tsx) and the GitHub Pages build (pages/main.tsx).
 type InstallEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> };
@@ -188,6 +189,7 @@ function SyncPanel(props: {
   const [mode, setMode] = useState<"in" | "up">("in");
   const [msg, setMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [guide, setGuide] = useState(false);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -204,7 +206,7 @@ function SyncPanel(props: {
 
   const btn = "w-full rounded-md px-3 py-2 text-sm font-medium";
   return (
-    <div className="fixed bottom-14 left-3 z-50 w-[min(22rem,calc(100vw-1.5rem))] rounded-xl border bg-card p-4 text-card-foreground shadow-xl">
+    <div className="fixed bottom-14 left-3 z-50 max-h-[calc(100dvh-5rem)] w-[min(22rem,calc(100vw-1.5rem))] overflow-y-auto rounded-xl border bg-card p-4 text-card-foreground shadow-xl">
       <div className="mb-3 flex items-center justify-between">
         <h2 className="font-semibold">Konto i synchronizacja</h2>
         <button onClick={props.onClose} aria-label="Zamknij" className="text-muted-foreground">
@@ -241,6 +243,10 @@ function SyncPanel(props: {
       )}
 
       <div className="mt-4 space-y-2 border-t pt-3 text-sm">
+        <button onClick={() => setGuide(true)} className={`${btn} border`}>
+          Jak podłączyć firmowy OneDrive
+        </button>
+        {guide && <OneDriveGuide onClose={() => setGuide(false)} />}
         {props.onUpdate && (
           <button onClick={props.onUpdate} className={`${btn} bg-amber-500 text-black`}>
             Zainstaluj aktualizację
