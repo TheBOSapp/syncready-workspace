@@ -4,9 +4,9 @@ import { BosShell } from "@/components/BosShell";
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "The BOS — system operacyjny firmy" },
+      { title: "The BOS — Business Operating System" },
       { name: "description", content: "Projekty, zadania, finanse, zespół i procesy firmy w jednym systemie." },
-      { property: "og:title", content: "The BOS — system operacyjny firmy" },
+      { property: "og:title", content: "The BOS — Business Operating System" },
       { property: "og:description", content: "Projekty, zadania, finanse, zespół i procesy firmy w jednym systemie." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },

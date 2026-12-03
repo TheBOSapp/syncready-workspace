@@ -24,7 +24,7 @@ export default defineConfig({
       injectRegister: null,
       filename: "sw.js",
       manifest: {
-        name: "The BOS — system operacyjny firmy",
+        name: "The BOS — Business Operating System",
         short_name: "The BOS",
         description: "Projekty, zadania, finanse, zespół i procesy firmy w jednym systemie.",
         start_url: "./",
