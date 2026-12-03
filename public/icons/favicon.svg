@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <style>rect{fill:#1d1d1f}text{fill:#fff}@media (prefers-color-scheme:dark){rect{fill:#fff}text{fill:#1d1d1f}}</style>
+  <rect width="512" height="512" rx="150"/>
+  <text x="253" y="307" font-family="Inter,Arial,sans-serif" font-weight="700" font-size="144" letter-spacing="-6" text-anchor="middle">BOS</text>
+</svg>

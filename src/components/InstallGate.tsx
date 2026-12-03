@@ -66,6 +66,15 @@ function InstallScreen() {
   const [help, setHelp] = useState(false);
   const [done, setDone] = useState(false);
 
+  // The install screen follows the system theme.
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => document.documentElement.classList.toggle("dark", mq.matches);
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, []);
+
   useEffect(() => {
     const update = () => setPrompt(savedPrompt);
     const onInstalled = () => setDone(true);
@@ -92,7 +101,11 @@ function InstallScreen() {
   return (
     <main className="fixed inset-0 overflow-y-auto bg-background text-foreground">
       <div className="mx-auto flex min-h-full max-w-sm flex-col items-center justify-center gap-5 px-4 py-10 text-center">
-        <img src={`${import.meta.env.BASE_URL}icons/icon-192.png`} alt="" width={96} height={96} className="rounded-2xl shadow-lg" />
+        {/* Black square in light mode, white square in dark mode. */}
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcSet={`${import.meta.env.BASE_URL}icons/logo-dark.png`} />
+          <img src={`${import.meta.env.BASE_URL}icons/logo-light.png`} alt="Logo BOS" width={96} height={96} />
+        </picture>
         <h1 className="text-2xl font-bold">The BOS</h1>
         {done ? (
           <p role="status">Zainstalowano. Zamknij tę kartę i uruchom The BOS z ikony na swoim urządzeniu.</p>
