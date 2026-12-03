@@ -55,6 +55,32 @@ if (typeof window !== "undefined") {
   });
 }
 
+// A web page cannot place the icon itself, so each system gets its own instruction.
+const ICON_HELP: Record<Platform, string[]> = {
+  ios: ["W Safari stuknij „Udostępnij”.", "Wybierz „Do ekranu początkowego”.", "Stuknij „Dodaj”. Ikona BOS pojawi się na ekranie."],
+  android: [
+    "Po instalacji poszukaj ikony BOS na ekranie głównym lub na liście aplikacji.",
+    "Jeśli jest tylko na liście, przytrzymaj ją i przeciągnij na ekran główny.",
+  ],
+  desktop: [
+    "Windows: znajdź The BOS w menu Start, kliknij prawym przyciskiem i przypnij do paska zadań lub Startu.",
+    "Mac: przytrzymaj ikonę The BOS w Docku i wybierz „Opcje → Zachowaj w Docku”.",
+  ],
+};
+
+function IconHelp({ platform }: { platform: Platform }) {
+  return (
+    <section className="w-full rounded-xl border bg-card p-4 text-left text-sm text-card-foreground">
+      <h2 className="mb-2 font-semibold">Dodaj ikonę na ekran</h2>
+      <ol className="list-decimal space-y-2 pl-5">
+        {ICON_HELP[platform].map((s) => (
+          <li key={s}>{s}</li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
 export function InstallGate({ children }: { children: ReactNode }) {
   const [inApp] = useState(isInstalledApp);
   return inApp ? <>{children}</> : <InstallScreen />;
@@ -108,14 +134,18 @@ function InstallScreen() {
         </picture>
         <h1 className="text-2xl font-bold">The BOS</h1>
         {done ? (
-          <p role="status">Zainstalowano. Zamknij tę kartę i uruchom The BOS z ikony na swoim urządzeniu.</p>
+          <>
+            <p role="status">Zainstalowano. Dodaj ikonę na ekran, zamknij tę kartę i uruchom The BOS z ikony.</p>
+            <IconHelp platform={platform} />
+          </>
         ) : (
           <>
             <p className="text-muted-foreground">Aby korzystać z aplikacji, najpierw zainstaluj ją na tym urządzeniu.</p>
             <button onClick={() => void install()} className="w-full rounded-lg bg-primary px-4 py-3 font-semibold text-primary-foreground">
-              Zainstaluj aplikację
+              Zainstaluj i dodaj ikonę
             </button>
-            {help && !prompt && (
+            <IconHelp platform={platform} />
+            {help && !prompt && platform !== "ios" && (
               <ol className="w-full list-decimal space-y-2 rounded-xl border bg-card py-4 pl-9 pr-4 text-left text-sm text-card-foreground">
                 {STEPS[platform].map((s) => (
                   <li key={s}>{s}</li>
