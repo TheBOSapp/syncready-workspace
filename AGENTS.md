@@ -35,3 +35,4 @@ use the editor.
 - PWA uses vite-plugin-pwa with `registerType: "prompt"` (not autoUpdate) because the user wants an "install update" button; registration only in `src/lib/pwa.ts`.
 - GitHub Pages: a separate static build (`vite.pages.config.ts`, entry `pages/`, output `dist-pages/`) deployed by `.github/workflows/pages.yml`; the shell UI lives in `src/components/BosShell.tsx`, shared with the Lovable route. Why: github.io can't run the TanStack Start server. Use `import.meta.env.BASE_URL` for app paths, never a leading `/`.
 - GitHub Pages opens the app only when launched as an installed app; a browser tab shows `src/components/InstallGate.tsx` (wired in `pages/main.tsx`). Why: the user requires install before use. The Lovable route stays ungated.
+- With the user's approval, `public/bos.html` may be edited; keep changes additive (the `v40` block before `</body>`) where possible. Why: easy to review or carry into a new app version.

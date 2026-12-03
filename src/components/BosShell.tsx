@@ -153,7 +153,7 @@ export function BosShell() {
       <button
         onClick={() => setOpen((o) => !o)}
         aria-label="Synchronizacja i konto"
-        className="fixed bottom-3 left-3 z-40 flex items-center gap-2 rounded-full border bg-card/95 px-3 py-1.5 text-xs text-card-foreground shadow-md backdrop-blur"
+        className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-3 z-40 md:bottom-3 flex items-center gap-2 rounded-full border bg-card/95 px-3 py-1.5 text-xs text-card-foreground shadow-md backdrop-blur"
       >
         <span className={`h-2.5 w-2.5 rounded-full ${STATUS_COLOR[status]}`} />
         {STATUS_LABEL[status]}
@@ -206,7 +206,7 @@ function SyncPanel(props: {
 
   const btn = "w-full rounded-md px-3 py-2 text-sm font-medium";
   return (
-    <div className="fixed bottom-14 left-3 z-50 max-h-[calc(100dvh-5rem)] w-[min(22rem,calc(100vw-1.5rem))] overflow-y-auto rounded-xl border bg-card p-4 text-card-foreground shadow-xl">
+    <div className="fixed bottom-[calc(7.5rem+env(safe-area-inset-bottom))] left-3 z-50 max-h-[calc(100dvh-9rem)] md:bottom-14 md:max-h-[calc(100dvh-5rem)] w-[min(22rem,calc(100vw-1.5rem))] overflow-y-auto rounded-xl border bg-card p-4 text-card-foreground shadow-xl">
       <div className="mb-3 flex items-center justify-between">
         <h2 className="font-semibold">Konto i synchronizacja</h2>
         <button onClick={props.onClose} aria-label="Zamknij" className="text-muted-foreground">
