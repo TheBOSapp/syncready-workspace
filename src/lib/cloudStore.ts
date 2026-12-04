@@ -140,7 +140,7 @@ export async function downloadWorkspaceRecords(account: AccountInfo, workspace: 
   const records = new Map<string, RemoteRecord>();
   let next: string | null = `${dataPath(workspace)}:/children?$select=id,name,eTag,parentReference&$top=200`;
   while (next) {
-    const page = await graphJson<{ value: DriveItem[]; "@odata.nextLink"?: string }>(account, next);
+    const page: { value: DriveItem[]; "@odata.nextLink"?: string } = await graphJson<{ value: DriveItem[]; "@odata.nextLink"?: string }>(account, next);
     for (const item of page.value) {
       if (!item.name.endsWith(".json")) continue;
       try {

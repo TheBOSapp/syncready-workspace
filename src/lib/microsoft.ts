@@ -2,7 +2,7 @@
 // MSAL is imported dynamically after hydration, so SSR never evaluates it.
 import type { AccountInfo, PublicClientApplication } from "@azure/msal-browser";
 
-export const MICROSOFT_CLIENT_ID = (import.meta.env.VITE_MICROSOFT_CLIENT_ID || "").trim();
+export const MICROSOFT_CLIENT_ID = (import.meta.env["VITE_MICROSOFT_CLIENT_ID"] || "").trim();
 export const MICROSOFT_AUTHORITY = "https://login.microsoftonline.com/common";
 export const LOGIN_SCOPES = ["User.Read", "Files.ReadWrite.AppFolder", "Files.ReadWrite.All"];
 export const SHAREPOINT_SCOPES = [...LOGIN_SCOPES, "Sites.ReadWrite.All"];
@@ -24,9 +24,8 @@ async function microsoftClient(): Promise<PublicClientApplication> {
           authority: MICROSOFT_AUTHORITY,
           redirectUri: microsoftRedirectUri(),
           postLogoutRedirectUri: microsoftRedirectUri(),
-          navigateToLoginRequestUrl: false,
         },
-        cache: { cacheLocation: "localStorage", storeAuthStateInCookie: false },
+        cache: { cacheLocation: "localStorage" },
       });
       await client.initialize();
       return client;
