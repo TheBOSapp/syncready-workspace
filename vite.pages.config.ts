@@ -15,7 +15,17 @@ export default defineConfig({
   envDir: projectRoot,
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   publicDir: fileURLToPath(new URL("./public", import.meta.url)),
-  build: { outDir: fileURLToPath(new URL("./dist-pages", import.meta.url)), emptyOutDir: true },
+  build: {
+    outDir: fileURLToPath(new URL("./dist-pages", import.meta.url)),
+    emptyOutDir: true,
+    // redirect.html receives the answer of the Microsoft sign-in (required by MSAL v5).
+    rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL("./pages/index.html", import.meta.url)),
+        redirect: fileURLToPath(new URL("./pages/redirect.html", import.meta.url)),
+      },
+    },
+  },
   plugins: [
     react(),
     tailwindcss(),
@@ -41,6 +51,7 @@ export default defineConfig({
       workbox: {
         globPatterns: ["**/*.{js,css,html,png,svg,ico,webmanifest}"],
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
+        navigateFallbackDenylist: [/redirect\.html/],
         runtimeCaching: [
           {
             urlPattern: ({ url }) => url.origin === "https://cdnjs.cloudflare.com",

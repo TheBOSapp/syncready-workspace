@@ -1655,7 +1655,7 @@ else if(b.id==='cla'){const v=$('#cln').value.trim();if(v){t.cl.push({t:v,ok:0})
 
 /* ---- v2: lista biznesów, kreator na start, marka, uprawnienia, szablony, kursy, chcę zrobić ---- */
 const LK='awlist',lget=()=>{try{return JSON.parse(localStorage.getItem(LK))||[]}catch(e){return []}};
-function upl(){if(!S.biz||S.mode==='demo')return;S.id=S.id||Date.now();const L=lget().filter(x=>x.id!==S.id);L.unshift(JSON.parse(JSON.stringify(S)));try{localStorage.setItem(LK,JSON.stringify(L.slice(0,20)))}catch(e){}}
+function upl(){if(!S.biz||S.mode==='demo')return;S.id=S.id||Date.now();const L=lget().filter(x=>x.id!==S.id);L.unshift(JSON.parse(JSON.stringify(S)));try{localStorage.setItem(LK,JSON.stringify(L.slice(0,500)))}catch(e){}}
 function bizList(){const L=lget();if(!L.length)return;$('#start').insertAdjacentHTML('beforeend',`<h3 style="margin-top:34px">Twoje biznesy</h3><div class="cards" style="margin-top:12px">${L.map((x,i)=>`<div class="card" style="display:flex;gap:12px;align-items:center;cursor:pointer" data-ob="${i}">${x.biz.brand&&x.biz.brand.logo?`<img src="${x.biz.brand.logo}" alt="" style="width:40px;height:40px;border-radius:12px;object-fit:cover">`:`<i style="width:40px;height:40px;border-radius:12px;background:${(x.biz.brand&&x.biz.brand.c)||'var(--ink)'};color:#fff;display:grid;place-items:center;font-style:normal;font-weight:700">${esc((x.biz.name||'?').slice(0,2).toUpperCase())}</i>`}<div style="flex:1"><h3 style="margin:0">${esc(x.biz.name)}</h3><p>${x.setup?'Kreator w toku':esc(x.biz.ind||'Firma')}</p></div><button class="btn g sm" data-db="${i}">Usuń</button></div>`).join('')}</div>`);
 document.querySelectorAll('[data-db]').forEach(b=>b.onclick=e=>{e.stopPropagation();L.splice(b.dataset.db,1);try{localStorage.setItem(LK,JSON.stringify(L))}catch(x){}startScreen()});
 document.querySelectorAll('[data-ob]').forEach(c=>c.onclick=()=>{S=JSON.parse(JSON.stringify(L[c.dataset.ob]));S.setup?(S.role='Administrator',openApp()):roleScreen()})}
@@ -7688,6 +7688,18 @@ const shorten=()=>{const any=[...document.querySelectorAll('h3')].find(h=>/do dz
 };
 new MutationObserver(shorten).observe(document.body,{childList:true,subtree:true});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')return;const d=new Date(),t=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');if(t!==TODAY)toast('Zmienił się dzień. Zamknij i uruchom aplikację ponownie.')});
+}
+</script>
+<script>
+/* ---- v42: firmy z przestrzeni chmurowej (konto Microsoft lub firma) widoczne na ekranie startowym ---- */
+{
+const add=()=>{
+  if(!/^(personal|org):/.test(localStorage.getItem('__bos_ws')||'')||!document.getElementById('h1')||document.getElementById('v42'))return;
+  const L=lget().filter(x=>x&&x.biz&&x.mode!=='demo');const cards=document.querySelector('#start .cards');if(!L.length||!cards)return;
+  cards.insertAdjacentHTML('beforebegin','<div id="v42"><h3 class="sec">Firmy w tej przestrzeni</h3><div class="cards">'+L.map((x,i)=>v8c('v42b'+i,esc(x.biz.name||'Firma'),'Otwórz')).join('')+'</div></div>');
+  L.forEach((x,i)=>{document.getElementById('v42b'+i).onclick=()=>{S=Object.assign(JSON.parse(JSON.stringify(x)),{mode:'own',acct:undefined,uid:undefined,role:null,panel:'fin'});if(S.setup){S.role='Administrator';openApp()}else roleScreen()}});
+};
+const o=homeScr;homeScr=function(){o();add()};add();
 }
 </script>
 </body>

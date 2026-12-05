@@ -1,8 +1,10 @@
 # The BOS — konta Microsoft i firmy
 
-- [ ] Przejść z Lovable Cloud na MSAL.js i Microsoft Graph, bez backendu i zewnętrznej bazy.
-- [ ] Dodać profil na OneDrive, zatwierdzanie nowych urządzeń kodem i listę urządzeń.
-- [ ] Dodać tworzenie firm, zaproszenia, dołączanie, przełączanie i opuszczanie firm.
-- [ ] Dodać zapis danych osobistych i firmowych na OneDrive/SharePoint z kontrolą ETag i kolejką offline.
-- [ ] Ustawić CLIENT_ID przez zmienną GitHuba i opisać konfigurację Entra ID.
-- [ ] Dodać testy reguł, sprawdzić build GitHub Pages i główny przepływ w przeglądarce.
+- [x] Przejść na MSAL.js i Microsoft Graph, bez backendu i zewnętrznej bazy.
+- [x] Profil na OneDrive, zatwierdzanie nowych urządzeń kodem i lista urządzeń.
+- [x] Tworzenie firm, zaproszenia, dołączanie, przełączanie i opuszczanie firm.
+- [x] Zapis danych na OneDrive/SharePoint/serwerze firmy z kontrolą ETag i pracą offline.
+- [x] CLIENT_ID przez zmienną GitHuba i opis konfiguracji Entra ID.
+- [x] Testy reguł i przepływów (na udawanym Microsoft Graph).
+- [ ] Dodać Application (client) ID i sprawdzić na prawdziwych kontach Microsoft.
+- [ ] Przenieść zdjęcia i załączniki z localStorage (ok. 5 MB) do osobnych plików.

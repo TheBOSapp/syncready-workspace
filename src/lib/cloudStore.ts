@@ -1,15 +1,19 @@
+// Files on OneDrive / SharePoint (Microsoft Graph) or on a company's own server.
+// Every write names the version it replaces (ETag), so nobody's change is silently overwritten.
 import type { AccountInfo } from "@azure/msal-browser";
 import {
-  assertCloudOrganization,
+  applyPairing,
   createProfile,
+  isTrusted,
   normalizeProfile,
-  pairingCodeError,
-  storageFileName,
+  sanitizeFolderName,
+  textToBase64Url,
   type Organization,
+  type TrustedDevice,
   type UserProfile,
   type Workspace,
 } from "@/lib/cloudCore";
-import { graphJson, graphRequest, LOGIN_SCOPES, MicrosoftGraphError, SHAREPOINT_SCOPES } from "@/lib/microsoft";
+import { graphJson, graphRequest, GraphError, identityToken, SHARED_SCOPES, SHAREPOINT_SCOPES, LOGIN_SCOPES } from "@/lib/microsoft";
 
 export interface DriveItem {
   id: string;
@@ -17,186 +21,280 @@ export interface DriveItem {
   eTag?: string;
   folder?: Record<string, unknown>;
   parentReference?: { driveId?: string };
-  webUrl?: string;
-}
-
-interface StoredProfile {
-  profile: UserProfile;
-  eTag: string | null;
+  "@microsoft.graph.downloadUrl"?: string;
 }
 
 export interface DataRecord {
   key: string;
   value: string | null;
-  deleted: boolean;
   changedAt: string;
 }
 
-interface RemoteRecord {
-  record: DataRecord;
-  eTag: string | null;
+export interface RemoteEntry {
+  name: string;
+  eTag: string;
+  id?: string | undefined;
+  read(): Promise<DataRecord | null>;
 }
 
-const PROFILE_PATH = "/me/drive/special/approot:/user-profile.json";
-const DATA_FOLDER = "data";
-const ORG_DATA_FOLDER = ".the-bos-data";
+export interface RecordStore {
+  list(): Promise<RemoteEntry[]>;
+  /** `previous` is the version being replaced; without it the file must not exist yet. Returns the new ETag. */
+  write(name: string, record: DataRecord, previous: { eTag: string; id?: string | undefined } | null): Promise<{ eTag: string; id?: string | undefined }>;
+}
 
-async function readJsonItem<T>(account: AccountInfo, path: string): Promise<{ value: T; eTag: string | null } | null> {
+export const isConflict = (error: unknown) => error instanceof GraphError && (error.status === 409 || error.status === 412);
+const isStatus = (error: unknown, status: number) => error instanceof GraphError && error.status === status;
+const enc = encodeURIComponent;
+const jsonInit = (method: string, body: unknown, headers: Record<string, string> = {}): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json", ...headers },
+  body: JSON.stringify(body),
+});
+
+/**
+ * Reads file content. Graph answers `/content` with a redirect that browsers refuse to follow,
+ * so the short-lived download address of the file is used instead (without the access token).
+ */
+async function download(account: AccountInfo, item: DriveItem, scopes: string[]): Promise<unknown> {
+  let url = item["@microsoft.graph.downloadUrl"];
+  if (!url) {
+    const base = item.parentReference?.driveId ? `/drives/${enc(item.parentReference.driveId)}` : "/me/drive";
+    url = (await graphJson<DriveItem>(account, `${base}/items/${enc(item.id)}`, {}, scopes))["@microsoft.graph.downloadUrl"];
+  }
+  if (!url) throw new Error("OneDrive nie udostępnił adresu pobrania pliku.");
+  const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+  if (!response.ok) throw new GraphError(response.status, "Nie udało się pobrać pliku z OneDrive.");
+  return response.json();
+}
+
+/* ---- personal profile: user-profile.json in the app folder ---- */
+
+const APPROOT = "/me/drive/special/approot";
+const PROFILE = `${APPROOT}:/user-profile.json`;
+
+interface StoredProfile {
+  profile: UserProfile;
+  eTag: string;
+}
+
+async function readProfile(account: AccountInfo): Promise<StoredProfile | null> {
+  let item: DriveItem;
   try {
-    const metadata = await graphJson<DriveItem>(account, path);
-    const response = await graphRequest(account, `${path}:/content`);
-    return { value: JSON.parse(await response.text()) as T, eTag: metadata.eTag ?? null };
+    item = await graphJson<DriveItem>(account, PROFILE);
   } catch (error) {
-    if (error instanceof MicrosoftGraphError && error.status === 404) return null;
+    if (isStatus(error, 404)) return null;
     throw error;
   }
+  return { profile: normalizeProfile(await download(account, item, LOGIN_SCOPES)), eTag: item.eTag ?? "*" };
 }
 
-async function writeJsonItem<T>(account: AccountInfo, path: string, value: T, eTag: string | null): Promise<string | null> {
-  const headers = new Headers({ "Content-Type": "application/json" });
-  if (eTag) headers.set("If-Match", eTag);
-  else headers.set("If-None-Match", "*");
-  const result = await graphJson<DriveItem>(account, `${path}:/content`, {
-    method: "PUT",
-    headers,
-    body: JSON.stringify(value),
-  });
-  return result.eTag ?? null;
+async function writeProfile(account: AccountInfo, profile: UserProfile, eTag: string | null): Promise<void> {
+  await graphRequest(
+    account,
+    `${PROFILE}:/content${eTag ? "" : "?@microsoft.graph.conflictBehavior=fail"}`,
+    jsonInit("PUT", profile, eTag ? { "If-Match": eTag } : {}),
+  );
 }
 
-export async function loadProfile(account: AccountInfo, deviceId: string, deviceName: string): Promise<StoredProfile & { trusted: boolean }> {
-  const stored = await readJsonItem<unknown>(account, PROFILE_PATH);
-  if (!stored) {
-    const profile = createProfile(deviceId, deviceName);
-    const eTag = await writeJsonItem(account, PROFILE_PATH, profile, null);
-    return { profile, eTag, trusted: true };
-  }
-  const profile = normalizeProfile(stored.value);
-  return { profile, eTag: stored.eTag, trusted: profile.trustedDevices.some((device) => device.id === deviceId) };
-}
-
-export async function saveProfile(account: AccountInfo, profile: UserProfile, eTag: string | null): Promise<string | null> {
-  return writeJsonItem(account, PROFILE_PATH, profile, eTag);
-}
-
-export async function pairNewDevice(
+/**
+ * Reads the profile, applies a change and saves it; repeats if another device saved in between.
+ * `change` returns null when there is nothing to save. A missing profile is created with `firstDevice`.
+ */
+export async function updateProfile(
   account: AccountInfo,
-  deviceId: string,
-  deviceName: string,
-  enteredCode: string,
-): Promise<StoredProfile> {
-  const stored = await readJsonItem<unknown>(account, PROFILE_PATH);
-  if (!stored) throw new Error("Nie znaleziono profilu. Zaloguj się ponownie.");
-  const profile = normalizeProfile(stored.value);
-  const error = pairingCodeError(profile, enteredCode);
-  if (error) throw new Error(error);
-  const now = new Date().toISOString();
-  profile.trustedDevices = [...profile.trustedDevices.filter((device) => device.id !== deviceId), { id: deviceId, name: deviceName, addedAt: now, lastSeenAt: now }];
-  profile.devicePairingCode = null;
-  const eTag = await writeJsonItem(account, PROFILE_PATH, profile, stored.eTag);
-  return { profile, eTag };
+  change: (profile: UserProfile) => UserProfile | null,
+  firstDevice?: TrustedDevice,
+): Promise<UserProfile> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const stored = await readProfile(account);
+      if (!stored) {
+        if (!firstDevice) throw new Error("Nie znaleziono profilu na OneDrive. Wyloguj się i zaloguj ponownie.");
+        const created = createProfile(firstDevice);
+        const profile = change(created) ?? created;
+        await writeProfile(account, profile, null);
+        return profile;
+      }
+      const next = change(stored.profile);
+      if (!next) return stored.profile;
+      await writeProfile(account, next, stored.eTag);
+      return next;
+    } catch (error) {
+      if (!isConflict(error) || attempt >= 3) throw error;
+    }
+  }
 }
 
-function personalDataPath(): string {
-  return `/me/drive/special/approot:/${DATA_FOLDER}`;
+/** Loads the profile; the first device of an account (or after all devices were removed) is trusted at once. */
+export function openProfile(account: AccountInfo, device: TrustedDevice): Promise<UserProfile> {
+  return updateProfile(account, (p) => (p.trustedDevices.length ? null : { ...p, trustedDevices: [device] }), device);
 }
 
-function organizationDataPath(workspace: Workspace): string {
-  if (!workspace.organization) throw new Error("Brak wybranej firmy.");
-  assertCloudOrganization(workspace.organization);
-  return `/drives/${encodeURIComponent(workspace.organization.driveId!)}/items/${encodeURIComponent(workspace.organization.folderId!)}:/${ORG_DATA_FOLDER}`;
+export async function pairNewDevice(account: AccountInfo, device: TrustedDevice, code: string): Promise<UserProfile> {
+  let failure: string | null = null;
+  const profile = await updateProfile(account, (current) => {
+    const result = applyPairing(current, code, device);
+    failure = result.error;
+    return result.profile === current ? null : result.profile;
+  });
+  if (failure) throw new Error(failure);
+  if (!isTrusted(profile, device.id)) throw new Error("Nie udało się zatwierdzić urządzenia.");
+  return profile;
 }
 
-function dataPath(workspace: Workspace): string {
-  return workspace.organization ? organizationDataPath(workspace) : personalDataPath();
+/* ---- data records ---- */
+
+const DATA_FOLDER = "data";
+const SHARED_DATA_FOLDER = ".the-bos-data";
+
+/** Readable and unique also on drives that ignore letter case. */
+export function recordFileName(key: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 0x01000193) >>> 0;
+  return `${key.replace(/[^A-Za-z0-9]+/g, "-").slice(0, 60)}-${hash.toString(16).padStart(8, "0")}.json`;
 }
 
-async function ensureFolder(account: AccountInfo, parentPath: string, name: string): Promise<void> {
+const isRecord = (v: unknown): v is DataRecord => {
+  const r = v as Partial<DataRecord> | null;
+  return !!r && typeof r.key === "string" && (typeof r.value === "string" || r.value === null);
+};
+
+async function ensureFolder(account: AccountInfo, parentPath: string, name: string, scopes: string[]): Promise<void> {
   try {
-    await graphJson(account, `${parentPath}/children`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, folder: {}, "@microsoft.graph.conflictBehavior": "fail" }),
-    });
+    await graphJson(account, `${parentPath}/children`, jsonInit("POST", { name, folder: {}, "@microsoft.graph.conflictBehavior": "fail" }), scopes);
   } catch (error) {
-    if (!(error instanceof MicrosoftGraphError && error.status === 409)) throw error;
+    if (!isStatus(error, 409)) throw error;
   }
 }
 
-export async function ensureWorkspaceStorage(account: AccountInfo, workspace: Workspace): Promise<void> {
-  if (workspace.organization) {
-    assertCloudOrganization(workspace.organization);
-    await ensureFolder(
-      account,
-      `/drives/${encodeURIComponent(workspace.organization.driveId!)}/items/${encodeURIComponent(workspace.organization.folderId!)}`,
-      ORG_DATA_FOLDER,
-    );
-  } else {
-    await ensureFolder(account, "/me/drive/special/approot", DATA_FOLDER);
-  }
-}
-
-export async function downloadWorkspaceRecords(account: AccountInfo, workspace: Workspace): Promise<Map<string, RemoteRecord>> {
-  const records = new Map<string, RemoteRecord>();
-  let next: string | null = `${dataPath(workspace)}:/children?$select=id,name,eTag,parentReference&$top=200`;
-  while (next) {
-    const page: { value: DriveItem[]; "@odata.nextLink"?: string } = await graphJson<{ value: DriveItem[]; "@odata.nextLink"?: string }>(account, next);
-    for (const item of page.value) {
-      if (!item.name.endsWith(".json")) continue;
+function graphStore(account: AccountInfo, organization: Organization | null): RecordStore {
+  const scopes = organization ? SHARED_SCOPES : LOGIN_SCOPES;
+  const root = organization ? `/drives/${enc(organization.driveId!)}/items/${enc(organization.folderId!)}` : APPROOT;
+  const folderName = organization ? SHARED_DATA_FOLDER : DATA_FOLDER;
+  const folder = `${root}:/${folderName}`;
+  return {
+    async list() {
+      const entries: RemoteEntry[] = [];
+      let next: string | undefined = `${folder}:/children?$top=200`;
       try {
-        const stored = await readJsonItem<DataRecord>(account, `${dataPath(workspace)}:/${encodeURIComponent(item.name)}`);
-        if (stored && typeof stored.value.key === "string" && typeof stored.value.changedAt === "string") {
-          records.set(stored.value.key, { record: stored.value, eTag: stored.eTag ?? item.eTag ?? null });
+        while (next) {
+          const page: { value: DriveItem[]; "@odata.nextLink"?: string } = await graphJson(account, next, {}, scopes);
+          for (const item of page.value) {
+            if (!item.name.endsWith(".json") || !item.eTag) continue;
+            entries.push({
+              name: item.name,
+              eTag: item.eTag,
+              id: item.id,
+              read: async () => {
+                try {
+                  const value = await download(account, item, scopes);
+                  return isRecord(value) ? value : null;
+                } catch (error) {
+                  if (error instanceof SyntaxError) return null;
+                  throw error;
+                }
+              },
+            });
+          }
+          next = page["@odata.nextLink"];
         }
       } catch (error) {
-        if (error instanceof SyntaxError) continue;
-        throw error;
+        if (!isStatus(error, 404)) throw error;
+        // First use: create the data folder. A 404 here means the company folder itself is out of reach.
+        await ensureFolder(account, root, folderName, scopes);
+        return [];
       }
-    }
-    next = page["@odata.nextLink"] ?? null;
-  }
-  return records;
+      return entries;
+    },
+    async write(name, record, previous) {
+      if (!organization) {
+        // The app folder permission covers plain uploads.
+        const query = previous ? "" : "?@microsoft.graph.conflictBehavior=fail";
+        const item = await graphJson<DriveItem>(
+          account,
+          `${folder}/${enc(name)}:/content${query}`,
+          jsonInit("PUT", record, previous ? { "If-Match": previous.eTag } : {}),
+          scopes,
+        );
+        return { eTag: item.eTag!, id: item.id };
+      }
+      // Shared files: an upload session honours If-Match.
+      const target = previous?.id
+        ? `/drives/${enc(organization.driveId!)}/items/${enc(previous.id)}/createUploadSession`
+        : `${folder}/${enc(name)}:/createUploadSession`;
+      const session = await graphJson<{ uploadUrl: string }>(
+        account,
+        target,
+        jsonInit("POST", { item: { "@microsoft.graph.conflictBehavior": previous ? "replace" : "fail" } }, previous ? { "If-Match": previous.eTag } : {}),
+        scopes,
+      );
+      const bytes = new TextEncoder().encode(JSON.stringify(record));
+      if (bytes.length >= 60 * 1024 * 1024) throw new Error("Dane firmy przekroczyły 60 MB. Usuń część zdjęć lub załączników.");
+      // The upload address is pre-authorised: sending the token to it would be rejected.
+      const response = await fetch(session.uploadUrl, {
+        method: "PUT",
+        headers: { "Content-Range": `bytes 0-${bytes.length - 1}/${bytes.length}` },
+        body: bytes,
+        signal: AbortSignal.timeout(120_000),
+      });
+      if (!response.ok) throw new GraphError(response.status, "Nie udało się zapisać pliku firmy.");
+      const item = (await response.json()) as DriveItem;
+      return { eTag: item.eTag!, id: item.id };
+    },
+  };
 }
 
-export async function uploadWorkspaceRecord(
-  account: AccountInfo,
-  workspace: Workspace,
-  record: DataRecord,
-  eTag: string | null,
-): Promise<void> {
-  const headers = new Headers({ "Content-Type": "application/json" });
-  if (eTag) headers.set("If-Match", eTag);
-  else headers.set("If-None-Match", "*");
-  await graphJson(account, `${dataPath(workspace)}:/${encodeURIComponent(storageFileName(record.key))}:/content`, {
-    method: "PUT",
-    headers,
-    body: JSON.stringify(record),
-  });
+/** Optional company server. The contract is described in docs/company-server.md. */
+export function serverStore(account: AccountInfo, serverUrl: string): RecordStore {
+  const call = async (path: string, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    headers.set("Authorization", `Bearer ${await identityToken(account)}`);
+    const response = await fetch(`${serverUrl}${path}`, { ...init, headers, redirect: "error", signal: AbortSignal.timeout(120_000) });
+    if (response.status === 401 || response.status === 403) throw new GraphError(403, "Serwer firmowy odmówił dostępu temu kontu.");
+    if (!response.ok) throw new GraphError(response.status, `Serwer firmowy zwrócił błąd ${response.status}.`);
+    return response;
+  };
+  return {
+    async list() {
+      const body = (await (await call("/records")).json()) as { records: { name: string; eTag: string; record: unknown }[] };
+      return body.records.map((r) => ({ name: r.name, eTag: r.eTag, read: async () => (isRecord(r.record) ? r.record : null) }));
+    },
+    async write(name, record, previous) {
+      const response = await call(`/records/${enc(name)}`, jsonInit("PUT", record, previous ? { "If-Match": previous.eTag } : { "If-None-Match": "*" }));
+      const body = (await response.json()) as { eTag: string };
+      return { eTag: body.eTag };
+    },
+  };
 }
 
-export async function listOneDriveFolders(account: AccountInfo, folderId?: string): Promise<DriveItem[]> {
-  const path = folderId ? `/me/drive/items/${encodeURIComponent(folderId)}/children` : "/me/drive/root/children";
-  const result = await graphJson<{ value: DriveItem[] }>(account, `${path}?$select=id,name,folder,parentReference&$top=200`);
+export function recordStore(account: AccountInfo, workspace: Workspace): RecordStore {
+  const organization = workspace.organization;
+  return organization?.mode === "server" ? serverStore(account, organization.serverUrl!) : graphStore(account, organization);
+}
+
+/* ---- choosing and creating company locations ---- */
+
+export async function listOneDriveFolders(account: AccountInfo): Promise<DriveItem[]> {
+  const result = await graphJson<{ value: DriveItem[] }>(account, "/me/drive/root/children?$top=200", {}, SHARED_SCOPES);
   return result.value.filter((item) => !!item.folder);
 }
 
-export async function resolveOneDriveShare(account: AccountInfo, shareUrl: string): Promise<DriveItem> {
-  const encoded = `u!${btoa(shareUrl).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/g, "")}`;
-  return graphJson<DriveItem>(account, `/shares/${encoded}/driveItem`);
-}
+const shareId = (url: string) => `u!${textToBase64Url(url.trim())}`;
 
-export async function getDriveItem(account: AccountInfo, driveId: string, itemId: string): Promise<DriveItem> {
-  return graphJson<DriveItem>(account, `/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(itemId)}`);
+export async function resolveShare(account: AccountInfo, url: string): Promise<DriveItem> {
+  // Redeeming the link also gives the signed-in person lasting access, where the link allows it.
+  return graphJson<DriveItem>(account, `/shares/${shareId(url)}/driveItem`, { headers: { Prefer: "redeemSharingLinkIfNecessary" } }, SHARED_SCOPES);
 }
 
 export async function getOneDriveRoot(account: AccountInfo): Promise<DriveItem> {
-  return graphJson<DriveItem>(account, "/me/drive/root?$select=id,name,parentReference");
+  return graphJson<DriveItem>(account, "/me/drive/root", {}, SHARED_SCOPES);
 }
 
-export async function searchSharePointSites(account: AccountInfo, query: string): Promise<{ id: string; name: string; webUrl?: string }[]> {
-  const result = await graphJson<{ value: { id: string; name: string; webUrl?: string }[] }>(
+export async function searchSharePointSites(account: AccountInfo, query: string): Promise<{ id: string; displayName?: string; name?: string }[]> {
+  const result = await graphJson<{ value: { id: string; displayName?: string; name?: string }[] }>(
     account,
-    `/sites?search=${encodeURIComponent(query || "*")}&$select=id,name,webUrl&$top=30`,
+    `/sites?search=${enc(query.trim() || "*")}`,
     {},
     SHAREPOINT_SCOPES,
   );
@@ -204,39 +302,27 @@ export async function searchSharePointSites(account: AccountInfo, query: string)
 }
 
 export async function listSiteDrives(account: AccountInfo, siteId: string): Promise<{ id: string; name: string }[]> {
-  const result = await graphJson<{ value: { id: string; name: string }[] }>(account, `/sites/${encodeURIComponent(siteId)}/drives`, {}, SHAREPOINT_SCOPES);
-  return result.value;
+  return (await graphJson<{ value: { id: string; name: string }[] }>(account, `/sites/${enc(siteId)}/drives`, {}, SHAREPOINT_SCOPES)).value;
 }
 
 export async function getDriveRoot(account: AccountInfo, driveId: string): Promise<DriveItem> {
-  return graphJson<DriveItem>(account, `/drives/${encodeURIComponent(driveId)}/root?$select=id,name,parentReference`, {}, SHAREPOINT_SCOPES);
+  return graphJson<DriveItem>(account, `/drives/${enc(driveId)}/root`, {}, SHARED_SCOPES);
 }
 
-export async function createOrganizationFolder(
-  account: AccountInfo,
-  driveId: string,
-  parentId: string,
-  organizationName: string,
-  organizationId: string,
-  sharepoint = false,
-): Promise<DriveItem> {
+export async function createCompanyFolder(account: AccountInfo, driveId: string, parentId: string, name: string, id: string): Promise<DriveItem> {
   return graphJson<DriveItem>(
     account,
-    `/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(parentId)}/children`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: `The BOS — ${organizationName} — ${organizationId.slice(0, 8)}`,
-        folder: {},
-        "@microsoft.graph.conflictBehavior": "fail",
-      }),
-    },
-    sharepoint ? SHAREPOINT_SCOPES : LOGIN_SCOPES,
+    `/drives/${enc(driveId)}/items/${enc(parentId)}/children`,
+    jsonInit("POST", { name: `The BOS - ${sanitizeFolderName(name)} - ${id.slice(0, 8)}`, folder: {}, "@microsoft.graph.conflictBehavior": "fail" }),
+    SHARED_SCOPES,
   );
 }
 
-export async function verifyOrganizationAccess(account: AccountInfo, organization: Organization): Promise<void> {
-  assertCloudOrganization(organization);
-  await getDriveItem(account, organization.driveId!, organization.folderId!);
+/** Throws a readable 403/404 message when the person has not been given access yet. */
+export async function verifyCompanyAccess(account: AccountInfo, organization: Organization): Promise<void> {
+  if (organization.mode === "server") {
+    await serverStore(account, organization.serverUrl!).list();
+    return;
+  }
+  await graphJson(account, `/drives/${enc(organization.driveId!)}/items/${enc(organization.folderId!)}`, {}, SHARED_SCOPES);
 }

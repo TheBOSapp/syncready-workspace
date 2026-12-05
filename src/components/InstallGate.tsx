@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { captureInvite } from "@/lib/cloudCore";
 import { setupPwa } from "@/lib/pwa";
 
 // Used by the GitHub Pages build only: in a normal browser tab it shows the install screen,
@@ -91,6 +92,8 @@ function InstallScreen() {
   const [prompt, setPrompt] = useState(savedPrompt);
   const [help, setHelp] = useState(false);
   const [done, setDone] = useState(false);
+  const [invite] = useState(captureInvite);
+  const [copied, setCopied] = useState(false);
 
   // The install screen follows the system theme.
   useEffect(() => {
@@ -133,6 +136,18 @@ function InstallScreen() {
           <img src={`${import.meta.env.BASE_URL}icons/logo-light.png`} alt="Logo BOS" width={96} height={96} />
         </picture>
         <h1 className="text-2xl font-bold">The BOS</h1>
+        {invite && (
+          // On iPhone the installed app does not share storage with the browser, so the code can be carried over.
+          <div className="w-full space-y-2 rounded-xl border bg-card p-4 text-sm text-card-foreground">
+            <p>Masz zaproszenie do firmy. Skopiuj kod, a po instalacji i zalogowaniu wklej go w „Dołącz do firmy”.</p>
+            <button
+              className="w-full rounded-lg border px-3 py-2"
+              onClick={() => void navigator.clipboard.writeText(invite).then(() => setCopied(true))}
+            >
+              {copied ? "Skopiowano" : "Kopiuj kod zaproszenia"}
+            </button>
+          </div>
+        )}
         {done ? (
           <>
             <p role="status">Zainstalowano. Dodaj ikonę na ekran, zamknij tę kartę i uruchom The BOS z ikony.</p>

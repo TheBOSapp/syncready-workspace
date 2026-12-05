@@ -1,4 +1,4 @@
-// Pure, browser-independent rules for Microsoft profiles, organisations and invitations.
+// Pure rules for Microsoft profiles, device pairing, organisations and invitations.
 export type OrganizationMode = "sharepoint" | "onedrive" | "server";
 export type OrganizationRole = "owner" | "member";
 
@@ -23,62 +23,75 @@ export interface TrustedDevice {
 export interface DevicePairingCode {
   code: string;
   expiresAt: string;
+  attempts?: number;
 }
 
 export interface UserProfile {
   version: 1;
-  settings: Record<string, unknown>;
+  settings: Record<string, string>;
   trustedDevices: TrustedDevice[];
   devicePairingCode: DevicePairingCode | null;
   organizations: Organization[];
 }
 
 export interface Workspace {
+  /** Also names the on-device copy of the data, so it includes the account. */
   id: string;
   name: string;
   organization: Organization | null;
 }
 
+export const LOCAL_WORKSPACE_ID = "local";
+export const PAIRING_MINUTES = 10;
+export const MAX_PAIRING_ATTEMPTS = 5;
+
 export function personalWorkspace(accountId: string): Workspace {
   return { id: `personal:${accountId}`, name: "Konto osobiste", organization: null };
 }
 
-export function organizationWorkspace(organization: Organization): Workspace {
-  return { id: `organization:${organization.id}`, name: organization.name, organization };
+export function organizationWorkspace(accountId: string, organization: Organization): Workspace {
+  // The location is part of the name: a device copy of one folder must never be uploaded into another.
+  const location = organization.serverUrl ?? `${organization.driveId}/${organization.folderId}`;
+  return { id: `org:${accountId}:${organization.id}:${location}`, name: organization.name, organization };
 }
 
-export function isSyncedKey(key: string | null): key is string {
-  return !!key && !key.startsWith("__bos") && !key.startsWith("msal.") && !key.startsWith("sb-") && !key.startsWith("supabase");
+/* ---- profile and trusted devices ---- */
+
+export function newDevice(id: string, name: string, now = Date.now()): TrustedDevice {
+  const at = new Date(now).toISOString();
+  return { id, name, addedAt: at, lastSeenAt: at };
 }
 
-export function createProfile(deviceId: string, deviceName: string): UserProfile {
-  const now = new Date().toISOString();
-  return {
-    version: 1,
-    settings: {},
-    trustedDevices: [{ id: deviceId, name: deviceName, addedAt: now, lastSeenAt: now }],
-    devicePairingCode: null,
-    organizations: [],
-  };
+export function createProfile(device: TrustedDevice): UserProfile {
+  return { version: 1, settings: {}, trustedDevices: [device], devicePairingCode: null, organizations: [] };
+}
+
+const isText = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+
+function isOrganization(o: unknown): o is Organization {
+  const x = o as Partial<Organization> | null;
+  if (!x || !isText(x.id) || !isText(x.name)) return false;
+  if (x.mode === "server") return isText(x.serverUrl);
+  return (x.mode === "onedrive" || x.mode === "sharepoint") && isText(x.driveId) && isText(x.folderId);
 }
 
 export function normalizeProfile(value: unknown): UserProfile {
-  if (!value || typeof value !== "object") throw new Error("Plik profilu na OneDrive jest nieprawidłowy.");
+  if (!value || typeof value !== "object") throw new Error("Plik user-profile.json na OneDrive jest uszkodzony.");
   const input = value as Partial<UserProfile>;
+  const code = input.devicePairingCode;
   return {
     version: 1,
     settings: input.settings && typeof input.settings === "object" ? input.settings : {},
     trustedDevices: Array.isArray(input.trustedDevices)
-      ? input.trustedDevices.filter((d): d is TrustedDevice => !!d && typeof d.id === "string" && typeof d.name === "string")
+      ? input.trustedDevices.filter((d): d is TrustedDevice => !!d && isText(d.id) && typeof d.name === "string")
       : [],
-    devicePairingCode:
-      input.devicePairingCode && typeof input.devicePairingCode.code === "string" && typeof input.devicePairingCode.expiresAt === "string"
-        ? input.devicePairingCode
-        : null,
-    organizations: Array.isArray(input.organizations)
-      ? input.organizations.filter((o): o is Organization => !!o && typeof o.id === "string" && typeof o.name === "string")
-      : [],
+    devicePairingCode: code && isText(code.code) && isText(code.expiresAt) ? code : null,
+    organizations: Array.isArray(input.organizations) ? input.organizations.filter(isOrganization) : [],
   };
+}
+
+export function isTrusted(profile: UserProfile, deviceId: string): boolean {
+  return profile.trustedDevices.some((d) => d.id === deviceId);
 }
 
 export function codeFromFraction(fraction: number): string {
@@ -91,18 +104,42 @@ export function generatePairingCode(now = Date.now()): DevicePairingCode {
   crypto.getRandomValues(values);
   return {
     code: codeFromFraction((values[0] ?? 0) / 4_294_967_296),
-    expiresAt: new Date(now + 10 * 60 * 1000).toISOString(),
+    expiresAt: new Date(now + PAIRING_MINUTES * 60_000).toISOString(),
+    attempts: 0,
   };
 }
 
-export function pairingCodeError(profile: UserProfile, enteredCode: string, now = Date.now()): string | null {
+/** Checks a code typed on a new device. The returned profile must be saved also after a failure (attempt counter). */
+export function applyPairing(
+  profile: UserProfile,
+  entered: string,
+  device: TrustedDevice,
+  now = Date.now(),
+): { profile: UserProfile; error: string | null } {
+  if (isTrusted(profile, device.id)) return { profile, error: null };
   const expected = profile.devicePairingCode;
-  if (!expected) return "Na zatwierdzonym urządzeniu wygeneruj najpierw kod logowania.";
-  if (!Number.isFinite(Date.parse(expected.expiresAt)) || Date.parse(expected.expiresAt) <= now)
-    return "Kod wygasł. Wygeneruj nowy kod na zatwierdzonym urządzeniu.";
-  if (!/^\d{6}$/.test(enteredCode) || enteredCode !== expected.code) return "Nieprawidłowy kod. Sprawdź go i spróbuj ponownie.";
-  return null;
+  if (!expected) return { profile, error: "Brak aktywnego kodu. Wygeneruj kod na zatwierdzonym urządzeniu." };
+  if (!(Date.parse(expected.expiresAt) > now)) {
+    return { profile: { ...profile, devicePairingCode: null }, error: "Kod wygasł. Wygeneruj nowy kod na zatwierdzonym urządzeniu." };
+  }
+  if (entered !== expected.code) {
+    const attempts = (expected.attempts ?? 0) + 1;
+    const burned = attempts >= MAX_PAIRING_ATTEMPTS;
+    return {
+      profile: { ...profile, devicePairingCode: burned ? null : { ...expected, attempts } },
+      error: burned
+        ? "Za dużo błędnych prób. Kod został unieważniony — wygeneruj nowy."
+        : `Nieprawidłowy kod. Pozostało prób: ${MAX_PAIRING_ATTEMPTS - attempts}.`,
+    };
+  }
+  return { profile: { ...profile, devicePairingCode: null, trustedDevices: [...profile.trustedDevices, device] }, error: null };
 }
+
+export function removeDevice(profile: UserProfile, deviceId: string): UserProfile {
+  return { ...profile, devicePairingCode: null, trustedDevices: profile.trustedDevices.filter((d) => d.id !== deviceId) };
+}
+
+/* ---- organisations and invitations ---- */
 
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = "";
@@ -110,70 +147,84 @@ function bytesToBase64Url(bytes: Uint8Array): string {
   return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/g, "");
 }
 
-function base64UrlToBytes(value: string): Uint8Array {
+export function textToBase64Url(text: string): string {
+  return bytesToBase64Url(new TextEncoder().encode(text));
+}
+
+function base64UrlToText(value: string): string {
   const base64 = value.replaceAll("-", "+").replaceAll("_", "/").padEnd(Math.ceil(value.length / 4) * 4, "=");
-  const binary = atob(base64);
-  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+  return new TextDecoder().decode(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+}
+
+export function normalizeServerUrl(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    throw new Error("Podaj pełny adres serwera, np. https://bos.twojafirma.pl/api");
+  }
+  if (url.protocol !== "https:" || url.username || url.password) throw new Error("Adres serwera musi zaczynać się od https:// i nie może zawierać hasła.");
+  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
 }
 
 export function encodeOrganizationInvite(organization: Organization): string {
-  const payload = {
-    version: 1,
-    organization: {
-      id: organization.id,
-      name: organization.name,
-      mode: organization.mode,
-      ...(organization.driveId ? { driveId: organization.driveId } : {}),
-      ...(organization.folderId ? { folderId: organization.folderId } : {}),
-      ...(organization.siteId ? { siteId: organization.siteId } : {}),
-      ...(organization.serverUrl ? { serverUrl: organization.serverUrl } : {}),
-    },
-  };
-  return bytesToBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
+  const { role: _role, ...shared } = organization;
+  return textToBase64Url(JSON.stringify({ version: 1, organization: shared }));
 }
 
-export function decodeOrganizationInvite(token: string): Organization {
+/** Accepts the bare code or the whole invitation link. The joining person is always a member. */
+export function decodeOrganizationInvite(input: string): Organization {
   try {
-    const parsed = JSON.parse(new TextDecoder().decode(base64UrlToBytes(token.trim()))) as {
-      version?: number;
-      organization?: Partial<Organization>;
-    };
-    const org = parsed.organization;
-    if (
-      parsed.version !== 1 ||
-      !org ||
-      typeof org.id !== "string" ||
-      typeof org.name !== "string" ||
-      !["onedrive", "sharepoint", "server"].includes(org.mode ?? "") ||
-      ((org.mode === "onedrive" || org.mode === "sharepoint") && (!org.driveId || !org.folderId)) ||
-      (org.mode === "server" && !org.serverUrl)
-    ) {
-      throw new Error("invalid");
+    let token = input.trim();
+    const marker = token.indexOf("#invite=");
+    if (marker >= 0) token = decodeURIComponent(token.slice(marker + "#invite=".length));
+    token = token.replace(/\s+/g, "");
+    const parsed = JSON.parse(base64UrlToText(token)) as { version?: number; organization?: Record<string, unknown> };
+    const raw = parsed.organization;
+    if (parsed.version !== 1 || !raw) throw new Error("invalid");
+    const organization = { ...raw, role: "member" } as unknown as Organization;
+    if (!isOrganization(organization)) throw new Error("invalid");
+    const out: Organization = { id: organization.id, name: organization.name.slice(0, 120), mode: organization.mode, role: "member" };
+    if (organization.mode === "server") out.serverUrl = normalizeServerUrl(organization.serverUrl!);
+    else {
+      out.driveId = organization.driveId!;
+      out.folderId = organization.folderId!;
+      if (isText(organization.siteId)) out.siteId = organization.siteId;
     }
-    return {
-      id: org.id,
-      name: org.name,
-      mode: org.mode as OrganizationMode,
-      role: "member",
-      ...(org.driveId ? { driveId: org.driveId } : {}),
-      ...(org.folderId ? { folderId: org.folderId } : {}),
-      ...(org.siteId ? { siteId: org.siteId } : {}),
-      ...(org.serverUrl ? { serverUrl: org.serverUrl } : {}),
-    };
+    return out;
   } catch {
     throw new Error("Kod firmy jest nieprawidłowy lub uszkodzony.");
   }
 }
 
+export function appUrl(): string {
+  return `${window.location.origin}${import.meta.env.BASE_URL}`;
+}
+
 export function organizationInviteLink(token: string): string {
-  return `${window.location.origin}${import.meta.env.BASE_URL}#invite=${encodeURIComponent(token)}`;
+  return `${appUrl()}#invite=${encodeURIComponent(token)}`;
 }
 
-export function storageFileName(key: string): string {
-  return `${bytesToBase64Url(new TextEncoder().encode(key))}.json`;
+const INVITE_KEY = "__bos_invite";
+
+/** Remembers an invitation from the address bar, so it survives the Microsoft sign-in redirect and installation. */
+export function captureInvite(): string {
+  try {
+    const match = /^#invite=(.+)$/.exec(window.location.hash);
+    if (match?.[1]) {
+      localStorage.setItem(INVITE_KEY, decodeURIComponent(match[1]));
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+    return localStorage.getItem(INVITE_KEY) ?? "";
+  } catch {
+    return "";
+  }
 }
 
-export function assertCloudOrganization(organization: Organization): void {
-  if (organization.mode === "server") throw new Error("Serwer firmowy nie jest używany w tej wersji bez backendu.");
-  if (!organization.driveId || !organization.folderId) throw new Error("Konfiguracja folderu firmy jest niekompletna.");
+export function clearInvite(): void {
+  localStorage.removeItem(INVITE_KEY);
+}
+
+export function sanitizeFolderName(name: string): string {
+  return name.replace(/["*:<>?/\\|#%]/g, " ").replace(/\s+/g, " ").trim().replace(/\.+$/, "").slice(0, 80) || "Firma";
 }
