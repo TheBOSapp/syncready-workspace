@@ -128,7 +128,7 @@ export function MicrosoftAccountPanel(props: {
       )}
 
       <section className="mt-4 space-y-2 border-t pt-4 text-sm">
-        <button className={secondary} onClick={() => setGuide(true)}>Poradnik: logowanie, firmy i pracownicy</button>
+        <button className={secondary} onClick={() => setGuide(true)}>Poradnik: firma i pracownicy</button>
         {guide && <SetupGuide onClose={() => setGuide(false)} />}
         {props.onUpdate && <button onClick={props.onUpdate} className={primary}>Zainstaluj aktualizację</button>}
         {props.installed ? (
